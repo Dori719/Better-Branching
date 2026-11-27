@@ -31,34 +31,50 @@
 <button id="newChatFromManageScreenButton" class="menu_button menu_button_icon"><i class="fa-solid fa-plus" aria-hidden="true"></i><span>New Chat</span></button>
 <button id="chat_import_button" class="menu_button menu_button_icon"><i class="fa-solid fa-file-import" aria-hidden="true"></i><span>Import Chat</span></button>
 <button class="menu_button menu_button_icon" title="Browse chat backups"><i class="fa-solid fa-box-open" aria-hidden="true"></i><span>Backups</span><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
-<input id="select_chat_search" class="text_pole" type="search" placeholder="Search..." aria-label="Search chats">
+<input id="select_chat_search" class="text_pole" type="search" placeholder="Search..." aria-label="Search chats" autocomplete="off">
 <button id="select_chat_cross" class="preview-close" aria-label="Close chat history"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i></button>
 </header><div id="select_chat_div"></div></section>
 <p id="demo-feedback" role="status"></p></main>
 <div id="past_chat_template" class="template_element"><div class="select_chat_block_wrapper flex-container"><div class="select_chat_block wide100p flex-container" file_name=""><div class="flex-container alignitemscenter justifySpaceBetween wide100p"><div class="flex-container"><small class="select_chat_block_filename select_chat_block_filename_item"></small><div class="renameChatButton hoverglow opacity50p fa-solid fa-pencil" title="Rename chat file"></div></div><div class="flex-container"><div class="select_chat_info flex-container"><small class="chat_messages_date"></small><small class="chat_file_size"></small><small class="chat_messages_num"></small></div><div class="select_chat_actions flex-container"><div class="exportRawChatButton opacity50p hoverglow fa-solid fa-file-export" title="Export JSONL chat file" data-format="jsonl"></div><div class="exportChatButton opacity50p hoverglow fa-solid fa-file-lines" title="Download chat as plain text document" data-format="txt"></div><div class="PastChat_cross opacity50p hoverglow fa-solid fa-skull" title="Delete chat file"></div></div></div></div><div class="select_chat_block_mes"></div></div></div></div>
 <script>
 const chats=[['The roadside inn',null,128,'The innkeeper lowers her voice…',1],['Follow the stranger','The roadside inn',86,'A figure waits beneath the lantern.',3],['Take the forest path','Follow the stranger',94,'The trees part around a clearing.',5],['Return to the inn','Follow the stranger',72,'The door is still open.',2],['Stay for the night','The roadside inn',65,'Rain begins to fall.',0],['A different beginning',null,54,'You arrive just before sunset…',0],['Ask about the letter','A different beginning',61,'The seal is broken.',0],['Leave town','A different beginning',70,'Beyond the city walls…',0]].map(([file_name,main_chat,message_count,preview_message,day])=>({file_name,main_chat,message_count,preview_message,file_size:'48 KB',last_mes:Date.UTC(2026,10,day+1)}));
+const histories=new Map(chats.map(chat=>[chat.file_name,[...(chat.file_name==='Follow the stranger'?['She hands you a copper key.']:[]),chat.preview_message]]));
 const ctx={characters:[{avatar:'preview.png'}],characterId:0,groupId:null,chatId:'Take the forest path',getRequestHeaders:()=>({'Content-Type':'application/json'}),timestampToMoment:value=>({valueOf:()=>Number(value),format:()=>new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric'})})};
 window.SillyTavern={getContext:()=>ctx};
 const realFetch=window.fetch.bind(window);
 window.fetch=async(url,options)=>{
  if(typeof url!=='string'||!url.startsWith('/api/chats/'))return realFetch(url,options);
  const body=JSON.parse(options.body);
- if(url.endsWith('/search'))return {ok:true,json:async()=>chats.map(chat=>({...chat}))};
- const chat=chats.find(chat=>chat.file_name===body.file_name);
+ if(url.endsWith('/search')){
+  // Mirror SillyTavern's /api/chats/search: all words must match either
+  // the filename or the message history (possibly in separate messages).
+  const fragments=(body.query??'').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches=texts=>fragments.every(fragment=>texts.some(text=>text.toLowerCase().includes(fragment)));
+  const results=chats.filter(chat=>matches([chat.file_name])||matches(histories.get(chat.file_name)));
+  return {ok:true,json:async()=>results.map(chat=>({...chat}))};
+ }
+ const chat=chats.find(chat=>chat.file_name===(body.file_name??body.id));
  return {ok:true,json:async()=>[{chat_metadata:{main_chat:chat.main_chat}},...Array.from({length:65},(_,index)=>({mes:'Example message',extra:{branches:index===(chat.main_chat?60:41)?chats.filter(child=>child.main_chat===chat.file_name).map(child=>child.file_name):[]}}))]};
 };
-function nativeList(){
- const query=document.querySelector('#select_chat_search').value.toLowerCase();
- document.querySelector('#select_chat_div').replaceChildren(...chats.filter(chat=>`${chat.file_name} ${chat.preview_message}`.toLowerCase().includes(query)).map(chat=>{
+async function nativeList(){
+ const query=document.querySelector('#select_chat_search').value;
+ const response=await fetch('/api/chats/search',{method:'POST',body:JSON.stringify({query,avatar_url:ctx.groupId?null:ctx.characters[ctx.characterId].avatar,group_id:ctx.groupId})});
+ const results=await response.json();
+ results.sort((a,b)=>b.last_mes-a.last_mes);
+ document.querySelector('#select_chat_div').replaceChildren(...results.map(chat=>{
  const row=document.querySelector('#past_chat_template .select_chat_block_wrapper').cloneNode(true);
  row.querySelector('.select_chat_block').setAttribute('file_name',chat.file_name);
  if(chat.file_name===ctx.chatId)row.querySelector('.select_chat_block').setAttribute('highlight','true');
+ row.querySelector('.PastChat_cross').setAttribute('file_name',chat.file_name);
  for(const [selector,text] of [['.select_chat_block_filename',chat.file_name],['.chat_messages_date',ctx.timestampToMoment(chat.last_mes).format()],['.chat_file_size',`(${chat.file_size},`],['.chat_messages_num',`${chat.message_count} 💬)`],['.select_chat_block_mes',chat.preview_message]])row.querySelector(selector).textContent=text;
  return row;
  }));
 }
-document.querySelector('#select_chat_search').addEventListener('input',nativeList);
+let searchTimer;
+document.querySelector('#select_chat_search').addEventListener('input',()=>{
+ clearTimeout(searchTimer);
+ searchTimer=setTimeout(nativeList,300);
+});
 document.addEventListener('click',event=>{
  const action=event.target.closest('.renameChatButton,.exportRawChatButton,.exportChatButton,.PastChat_cross,.preview-header button');
  if(action){document.querySelector('#demo-feedback').textContent=`Preview only: ${action.title||action.getAttribute('aria-label')||action.textContent.trim()}`;return;}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildForest, sortForest, visibleFamilies, familyView } from '../tree.js';
+import { buildForest, sortForest, familyView } from '../tree.js';
 
 test('nested families use explicit parents despite copied ancestor links', () => {
     const { nodes, roots } = buildForest([
@@ -12,7 +12,6 @@ test('nested families use explicit parents despite copied ancestor links', () =>
     assert.equal(nodes.get('Branch').message, 42);
     assert.equal(nodes.get('Nested').parent.id, 'Branch');
     assert.equal(nodes.get('Nested').message, 61);
-    assert.deepEqual([...visibleFamilies(nodes, ['Nested'])], ['Nested', 'Original']);
 });
 
 test('newest branch leads while parent participates in the remaining chat order', () => {
@@ -102,18 +101,6 @@ test('equal branch timestamps preserve source order across different depths', ()
     sortForest(roots);
     assert.deepEqual(roots[0].branches.map(node => node.id), ['Deep', 'Sibling', 'Branch', 'Unknown']);
     assert.equal(new Set(roots[0].branches.map(node => node.id)).size, 4);
-});
-
-test('search shows matching branches and their original parent only', () => {
-    const { nodes } = buildForest([
-        { file_name: 'Original' },
-        { file_name: 'Branch', main_chat: 'Original' },
-        { file_name: 'Deep', main_chat: 'Branch' },
-        { file_name: 'Other' },
-    ]);
-    assert.deepEqual([...visibleFamilies(nodes, ['Deep', 'Missing'])], ['Deep', 'Original']);
-    assert.deepEqual([...visibleFamilies(nodes, ['Original'])], ['Original']);
-    assert.deepEqual([...visibleFamilies(nodes, ['Deep', 'Branch'])], ['Deep', 'Original', 'Branch']);
 });
 
 test('empty histories and families without branches stay valid', () => {

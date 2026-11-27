@@ -1,4 +1,4 @@
-import { buildForest, key, sortForest, visibleFamilies, familyView } from './tree.js';
+import { buildForest, key, sortForest, familyView } from './tree.js';
 import { RelationshipCache } from './relationship-cache.js';
 
 const context = () => SillyTavern.getContext();
@@ -7,7 +7,6 @@ const relationships = new RelationshipCache();
 const summaries = new Map();
 let forest, scope = '', previousQuery = '';
 let nativeRows = new Map();
-let matches = new Set();
 const expansion = new Map();
 const representatives = new Map();
 let expanded = new Set();
@@ -42,7 +41,8 @@ function showAvailableChats() {
     if (!expansion.has(scope)) expansion.set(scope, new Set());
     expanded = expansion.get(scope);
     const previous = summaries.get(scope) ?? new Map();
-    const chats = search.value.trim() ? new Map(previous) : new Map();
+    // Only native results may appear, even when cached metadata contains more chats.
+    const chats = new Map();
     let rank = nativeRows.size;
     for (const [id, row] of nativeRows) {
         const old = previous.get(id);
@@ -114,11 +114,7 @@ async function refresh(force) {
         summaries.set(nextScope, new Map(chats.map(chat => [key(chat.file_name), chat])));
         // Bound retained summaries to recently visited characters/groups.
         if (summaries.size > 10) summaries.delete(summaries.keys().next().value);
-        forest = buildForest(chats);
-        // The latest chat anywhere in a family promotes the original parent.
-        sortForest(forest.roots);
-        revealCurrentFamily();
-        render();
+        showAvailableChats();
     } catch (error) {
         if (!signal.aborted) console.error('[Better Branching]', error);
     } finally {
@@ -126,30 +122,21 @@ async function refresh(force) {
     }
 }
 
-function makeRow(node) {
-    // Use the actual native rows, including their original icons and metadata.
-    const existing = nativeRows.get(node.id);
-    if (existing) return existing;
-    // A search match may need an ancestor that ST omitted from its results.
-    const row = document.querySelector('#past_chat_template .select_chat_block_wrapper').cloneNode(true);
-    row.querySelector('.select_chat_block').setAttribute('file_name', node.file_name);
-    if (node.id === key(context().chatId)) row.querySelector('.select_chat_block').setAttribute('highlight', 'true');
-    row.querySelector('.select_chat_block_filename').textContent = node.file_name;
-    row.querySelector('.chat_file_size').textContent = `(${node.file_size},`;
-    row.querySelector('.chat_messages_num').textContent = `${node.message_count} 💬)`;
-    row.querySelector('.chat_messages_date').textContent = context().timestampToMoment(node.last_mes).format('lll');
-    row.querySelector('.select_chat_block_mes').textContent = node.preview_message;
-    row.querySelector('.PastChat_cross').setAttribute('file_name', node.file_name);
-    return row;
+function wrapRow(row) {
+    const group = document.createElement('div');
+    group.className = 'bb-group';
+    group.append(row);
+    return group;
 }
 
 function render() {
     if (!forest) return;
-    const searching = Boolean(search.value.trim());
-    const visible = searching ? visibleFamilies(forest.nodes, matches) : null;
+    // The input can change before ST's debounced request replaces the rows.
+    // Keep the rendering mode tied to the last captured result list.
+    const searching = Boolean(previousQuery);
     let sequence = 0;
     const chatRow = (chat, parent) => {
-        const row = makeRow(chat);
+        const row = nativeRows.get(chat.id);
         row.querySelector('.bb-parent-marker')?.remove();
         if (chat === parent && parent.branches.length && !parent.main_chat) {
             const marker = document.createElement('span');
@@ -165,19 +152,15 @@ function render() {
         return row;
     };
     const draw = node => {
-        if (visible && !visible.has(node.id)) return null;
         const representativeKey = JSON.stringify([scope, node.id]);
         const { representative, others } = familyView(node, representatives.get(representativeKey));
         representatives.set(representativeKey, representative.id);
-        const group = document.createElement('div');
-        group.className = 'bb-group';
-        group.append(chatRow(representative, node));
-        const displayedOthers = others.filter(chat => !visible || visible.has(chat.id));
-        if (displayedOthers.length) {
+        const group = wrapRow(chatRow(representative, node));
+        if (others.length) {
             const children = document.createElement('div');
             children.className = 'bb-branches';
             children.id = `bb-branches-${sequence++}`;
-            const total = displayedOthers.length;
+            const total = others.length;
             const toggle = document.createElement('button');
             toggle.type = 'button';
             toggle.className = 'bb-branch-toggle';
@@ -190,17 +173,14 @@ function render() {
                 toggle.setAttribute('aria-expanded', String(open));
                 icon.className = `fa-solid fa-chevron-${open ? 'down' : 'right'}`;
             };
-            setOpen(searching || expanded.has(node.id) || displayedOthers.some(chat => chat.id === key(context().chatId)));
+            setOpen(expanded.has(node.id) || others.some(chat => chat.id === key(context().chatId)));
             toggle.addEventListener('click', () => {
                 const open = children.hidden;
                 if (open) expanded.add(node.id); else expanded.delete(node.id);
                 setOpen(open);
             });
-            for (const branch of displayedOthers) {
-                const branchGroup = document.createElement('div');
-                branchGroup.className = 'bb-group';
-                branchGroup.append(chatRow(branch, node));
-                children.append(branchGroup);
+            for (const branch of others) {
+                children.append(wrapRow(chatRow(branch, node)));
             }
             group.append(toggle, children);
         }
@@ -210,12 +190,18 @@ function render() {
     observer.disconnect();
     try {
         const result = document.createDocumentFragment();
-        for (const root of forest.roots) {
-            const group = draw(root);
-            if (group) result.append(group);
+        if (searching) {
+            // ST owns matching, ordering and row actions. Search results stay
+            // flat so every match is visible without unrelated family members.
+            for (const row of nativeRows.values()) {
+                row.querySelector('.bb-parent-marker')?.remove();
+                result.append(wrapRow(row));
+            }
+        } else {
+            for (const root of forest.roots) result.append(draw(root));
+            // A chat added during an in-flight read must not disappear.
+            for (const [id, row] of nativeRows) if (!forest.nodes.has(id)) result.append(row);
         }
-        // A chat added during an in-flight read must not disappear.
-        for (const [id, row] of nativeRows) if (!forest.nodes.has(id)) result.append(row);
         list.replaceChildren(result);
         list.scrollTop = scroll;
     } finally { observe(); }
@@ -225,12 +211,11 @@ function capture() {
     nativeRows = new Map([...list.querySelectorAll('.select_chat_block_wrapper')].map(row => [
         key(row.querySelector('.select_chat_block').getAttribute('file_name')), row,
     ]));
-    matches = new Set(nativeRows.keys());
     const query = search.value.trim();
     const changed = query !== previousQuery;
     previousQuery = query;
     showAvailableChats();
-    refresh(!query && !changed);
+    if (!query) refresh(!changed);
 }
 
 function initialize() {

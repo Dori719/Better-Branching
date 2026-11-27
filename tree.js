@@ -64,20 +64,6 @@ export function sortForest(roots) {
     return roots;
 }
 
-export function visibleFamilies(nodes, matches) {
-    const visible = new Set();
-    for (const id of matches) {
-        let node = nodes.get(key(id));
-        if (!node) continue;
-        visible.add(node.id);
-        // Searching a deep branch needs only its original parent for context,
-        // not every intermediate branch through which it was created.
-        while (node.parent) node = node.parent;
-        visible.add(node.id);
-    }
-    return visible;
-}
-
 export function familyView(root, previousId) {
     const time = node => Number.isFinite(node.timestamp) ? node.timestamp : -Infinity;
     const members = [root, ...root.branches].sort((a, b) => (time(b) - time(a)) || a.order - b.order);
